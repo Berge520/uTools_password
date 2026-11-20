@@ -1,11 +1,11 @@
 {
   "name": "my-password-utools",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "test": "node --import ./tests/register.mjs --test tests/vault-sync.test.mjs tests/feature-fixes.test.mjs tests/entry-order.test.mjs tests/crypto-compat.test.mjs && vitest run"
+    "test": "node --import ./tests/register.mjs --test tests/vault-sync.test.mjs tests/feature-fixes.test.mjs tests/entry-order.test.mjs tests/crypto-compat.test.mjs tests/privacy-defaults.test.mjs tests/preload-files.test.mjs && vitest run"
   },
   "dependencies": {
     "@zxing/library": "^0.23.0",

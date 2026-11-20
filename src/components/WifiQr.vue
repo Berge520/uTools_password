@@ -77,16 +77,13 @@ function saveQrImage () {
   if (!qrData.value) return
   // SSID 可能含 \ / : 等非法文件名字符，直接拼进默认路径会导致保存失败
   const safeName = (form.ssid.trim() || 'wifi').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-  const p = window.utools.showSaveDialog({ title: '保存 WiFi 二维码', defaultPath: `${safeName}.png` })
-  if (!p) return
-  try {
-    const saved = window.services.saveImage(p, qrData.value)
-    if (!saved) { showToast('保存失败：图片数据无效'); return }
-    showToast('二维码已保存')
-    window.utools.shellShowItemInFolder(p)
-  } catch (e) {
-    showToast('保存失败：' + (e && e.message ? e.message : '无法写入文件'))
+  const r = window.services.saveImageWithDialog(`${safeName}.png`, qrData.value)
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('保存失败：' + r.error)
+    return
   }
+  showToast('二维码已保存')
+  window.utools.shellShowItemInFolder(r.path)
 }
 
 function copyPayload () {

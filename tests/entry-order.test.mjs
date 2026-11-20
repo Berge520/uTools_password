@@ -82,9 +82,10 @@ test('解锁旧顺序密文后收藏项在前', async () => {
 })
 
 test('其他设备推送未归一数据后收藏项在前', async () => {
-  const { env, v } = await freshVault({ db: { [KEY]: plainBlob([{ id: 'x', title: 'X' }]) } })
+  const { env, v } = await freshVault({ db: { [KEY]: encBlob('pw', [{ id: 'x', title: 'X' }]) } })
   await v.initialize()
-  env.dbStore.set(KEY, plainBlob(SCATTERED))
+  assert.equal(v.unlock('pw').ok, true)
+  env.dbStore.set(KEY, encBlob('pw', SCATTERED))
   v.handleDbPull()
   assert.deepEqual(ids(v), ['f', 'n'])
 })

@@ -67,8 +67,7 @@ async function load () {
     list.value = rows
     rows.forEach((w) => { selected.value[w.name] = true })
     if (!rows.length) {
-      const raw = window.services.wifiRaw ? window.services.wifiRaw() : ''
-      error.value = '未找到 WiFi 配置文件。' + (raw ? '\n\n命令输出（诊断）：\n' + raw.slice(0, 600) : '')
+      error.value = '未找到 WiFi 配置文件。请确认系统已保存过 WiFi 后重试。'
       loading.value = false
       return
     }

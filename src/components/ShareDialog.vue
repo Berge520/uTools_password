@@ -115,17 +115,21 @@ function copyShareImage () { copyImage(imageTarget(), { label: '图片' }) }
 function saveImage () {
   const u = imageTarget(); if (!u) return
   const name = props.entry.title || 'share'
-  const p = window.utools.showSaveDialog({ title: '保存图片', defaultPath: `${name}.png` })
-  if (!p) return
-  window.services.saveImage(p, u)
-  showToast('图片已保存'); window.utools.shellShowItemInFolder(p)
+  const r = window.services.saveImageWithDialog(`${name}.png`, u)
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('保存失败：' + r.error)
+    return
+  }
+  showToast('图片已保存'); window.utools.shellShowItemInFolder(r.path)
 }
 function saveTextFile () {
   const name = props.entry.title || 'share'
-  const p = window.utools.showSaveDialog({ title: '保存文字', defaultPath: `${name}.txt` })
-  if (!p) return
-  window.services.saveTextFile(p, text.value)
-  showToast('文字文件已保存'); window.utools.shellShowItemInFolder(p)
+  const r = window.services.saveTextWithDialog(`${name}.txt`, text.value, 'txt')
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('保存失败：' + r.error)
+    return
+  }
+  showToast('文字文件已保存'); window.utools.shellShowItemInFolder(r.path)
 }
 
 watch(() => props.entry, (e) => {

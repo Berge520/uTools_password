@@ -43,18 +43,12 @@ async function recognize (dataUrl) {
 }
 
 function pickImage () {
-  const files = window.utools.showOpenDialog({
-    title: '选择二维码图片',
-    properties: ['openFile'],
-    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'] }]
-  })
-  if (!files || !files[0]) return
-  try {
-    const dataUrl = window.services.readImageBase64(files[0])
-    recognize(dataUrl)
-  } catch (e) {
-    error.value = '读取图片失败：' + (e && e.message ? e.message : e)
+  const r = window.services.pickImageDataUrl()
+  if (!r || !r.ok) {
+    if (r && r.error) error.value = '读取图片失败：' + r.error
+    return
   }
+  recognize(r.dataUrl)
 }
 
 function captureScreen () {

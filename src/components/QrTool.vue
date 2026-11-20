@@ -63,16 +63,13 @@ function copyGenImage () {
 function saveGenImage () {
   if (!qrData.value) return
   const suffix = genFormat.value === 'dm' ? 'datamatrix' : 'qrcode'
-  const p = window.utools.showSaveDialog({ title: '保存图片', defaultPath: `${suffix}_${Date.now()}.png` })
-  if (!p) return
-  try {
-    const saved = window.services.saveImage(p, qrData.value)
-    if (!saved) { showToast('保存失败：图片数据无效'); return }
-    showToast('图片已保存')
-    window.utools.shellShowItemInFolder(p)
-  } catch (e) {
-    showToast('保存失败：' + (e && e.message ? e.message : '无法写入文件'))
+  const r = window.services.saveImageWithDialog(`${suffix}_${Date.now()}.png`, qrData.value)
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('保存失败：' + r.error)
+    return
   }
+  showToast('图片已保存')
+  window.utools.shellShowItemInFolder(r.path)
 }
 
 // ---------- 识别 ----------

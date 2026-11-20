@@ -8,22 +8,28 @@ import { KEY, A, B, plainBlob, encBlob, freshVault } from './helpers.mjs'
 // ---- 根因 A：任何「转仅本地」路径都不得删除云端文档 ----
 
 test('超限回退本地时保留云端副本', async () => {
-  const { env, v } = await freshVault({ db: { [KEY]: plainBlob(A) } })
+  const { env, v } = await freshVault({ db: { [KEY]: encBlob('pw', A) } })
   await v.initialize()
+  assert.equal(v.unlock('pw').ok, true)
   v.addEntries([{ title: 'big', password: 'y'.repeat(950 * 1024) }])
   assert.equal(v.store.syncEnabled, false, '超限后应关闭同步')
-  assert.ok(env.file && env.file.includes('big'), '新数据应写入本地文件')
+  assert.ok(env.file, '新数据应写入本地文件')
+  const fileBlob = JSON.parse(env.file)
+  const plain = JSON.parse(global.window.services.decryptDataWithKey(fileBlob, 'key-pw'))
+  assert.ok(plain.entries.some((e) => e.title === 'big'))
+  assert.equal(fileBlob.mode, 'encrypted', '落盘仍应保持加密')
   assert.ok(env.dbStore.has(KEY), '云端副本必须保留（删除会传播到所有设备）')
-  assert.deepEqual(env.dbStore.get(KEY).entries, A, '云端副本应为回退前的内容')
+  assert.equal(env.dbStore.get(KEY).mode, 'encrypted', '云端副本应为回退前的密文')
 })
 
 test('关闭同步开关时保留云端副本', async () => {
-  const { env, v } = await freshVault({ db: { [KEY]: plainBlob(A) } })
+  const { env, v } = await freshVault({ db: { [KEY]: encBlob('pw', A) } })
   await v.initialize()
+  assert.equal(v.unlock('pw').ok, true)
   const res = v.setSyncEnabled(false)
   assert.equal(res.ok, true)
   assert.equal(v.store.syncEnabled, false)
-  assert.ok(env.file && env.file.includes('"a"'), '数据应迁移到本地文件')
+  assert.ok(env.file && JSON.parse(env.file).mode === 'encrypted', '数据应迁移到本地文件且保持加密')
   assert.ok(env.dbStore.has(KEY), '云端副本必须保留')
 })
 
@@ -31,13 +37,14 @@ test('非会员/未开同步启动时不删除云端数据', async () => {
   const { env, v } = await freshVault({
     dbState: null,
     user: null,
-    db: { [KEY]: plainBlob(A) },
+    db: { [KEY]: encBlob('pw', A) },
     ls: { password_vault_sync: '1' }
   })
   await v.initialize()
   assert.equal(v.store.syncBlocked, true)
   assert.ok(env.dbStore.has(KEY), '不得把云端文档迁移删除')
-  assert.deepEqual(v.store.entries, A, '应直接读取 db 中的数据')
+  assert.equal(v.unlock('pw').ok, true)
+  assert.deepEqual(v.store.entries, A, '解锁后应读到 db 中的数据')
 })
 
 // ---- 根因 C：启动等待云端拉取完成 ----
@@ -68,13 +75,14 @@ test('锁定状态下应用远程密文更新', async () => {
   assert.deepEqual(v.store.entries, B, '解锁后应看到其他设备的新数据')
 })
 
-test('已解锁明文模式下应用远程更新', async () => {
-  const { env, v } = await freshVault({ db: { [KEY]: plainBlob(A) } })
+test('忽略云端推送的明文数据（明文不上云）', async () => {
+  const { env, v } = await freshVault({ db: { [KEY]: encBlob('pw', A) } })
   await v.initialize()
-  assert.deepEqual(v.store.entries, A)
+  assert.equal(v.unlock('pw').ok, true)
   env.dbStore.set(KEY, plainBlob(B))
   v.handleDbPull()
-  assert.deepEqual(v.store.entries, B)
+  assert.equal(v.store.secured, true, '不得被云端明文降级为明文模式')
+  assert.deepEqual(v.store.entries, A)
 })
 
 test('仅本地模式忽略远程更新', async () => {
@@ -130,25 +138,29 @@ test('已解锁密文模式下应用远程更新', async () => {
 
 test('同步开启且 db 有数据时以 db 为准并清理本地旧副本', async () => {
   const { env, v } = await freshVault({
-    db: { [KEY]: plainBlob(A) },
-    file: JSON.stringify(plainBlob(B)),
+    db: { [KEY]: encBlob('pw', A) },
+    file: JSON.stringify(encBlob('pw', B)),
     ls: { password_vault_sync: '1' }
   })
   await v.initialize()
-  assert.deepEqual(v.store.entries, A)
   assert.equal(env.file, null, '本地旧副本应被清理')
+  assert.equal(v.unlock('pw').ok, true)
+  assert.deepEqual(v.store.entries, A)
 })
 
 test('重新开启同步把本地数据迁回 db', async () => {
   const { env, v } = await freshVault({
-    file: JSON.stringify(plainBlob(A)),
+    file: JSON.stringify(encBlob('pw', A)),
     ls: { password_vault_sync: '0' }
   })
   await v.initialize()
   assert.equal(v.store.syncEnabled, false)
+  assert.equal(v.unlock('pw').ok, true)
   const res = v.setSyncEnabled(true)
   assert.equal(res.ok, true)
   assert.ok(env.dbStore.has(KEY), '数据应迁回 dbStorage')
-  assert.deepEqual(env.dbStore.get(KEY).entries, A)
+  const dbBlob = env.dbStore.get(KEY)
+  assert.equal(dbBlob.mode, 'encrypted')
+  assert.deepEqual(JSON.parse(global.window.services.decryptDataWithKey(dbBlob, 'key-pw')).entries, A)
   assert.equal(env.file, null, '本地副本应清理')
 })

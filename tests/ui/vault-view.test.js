@@ -30,9 +30,10 @@ beforeEach(() => {
     storeSession: vi.fn()
   }
   store.locked = false
-  store.secured = false
+  store.secured = true
   store.groups = []
   store.initialSearch = ''
+  window.localStorage.clear()
   store.entries = [
     { id: 'a', title: 'A', username: 'u1', password: 'p1', url: '', favorite: false },
     { id: 'b', title: 'B', username: 'u2', password: 'p2', url: '', favorite: false }
@@ -110,6 +111,30 @@ test('Ctrl+N 打开新建表单', async () => {
   await vi.waitFor(() => {
     expect(w.find('.modal-mask').exists()).toBe(true)
   })
+})
+
+test('明文模式显示常驻横幅', async () => {
+  store.secured = false
+  const w = mountView()
+  await nextTick()
+  expect(w.find('.plain-banner').exists()).toBe(true)
+  expect(w.find('.plain-banner').text()).toContain('不会同步到云端')
+})
+
+test('明文模式首次进入弹一次告知，关闭后不再弹', async () => {
+  store.secured = false
+  const w = mountView()
+  await nextTick()
+  expect(w.find('.modal-mask').exists()).toBe(true, '首次进入应有明文告知')
+  const cancelBtn = w.findAll('button').find((b) => b.text() === '取消')
+  await cancelBtn.trigger('click')
+  expect(window.localStorage.getItem('password_plain_notice')).toBe('1')
+  w.unmount()
+  wrapper = null
+  const w2 = mountView()
+  await nextTick()
+  expect(w2.find('.modal-mask').exists()).toBe(false, '已确认过不应重复弹窗')
+  expect(w2.find('.plain-banner').exists()).toBe(true, '横幅仍需保留')
 })
 
 test('↓ 选中后 Enter 打开编辑弹层', async () => {

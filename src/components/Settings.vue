@@ -200,6 +200,8 @@ function toggleSync () {
     showToast(store.syncEnabled ? '已开启数据同步（备份到 uTools 云端）' : '已关闭数据同步（新数据仅存本机，云端副本保留）')
   } else if (res.blocked) {
     showToast('数据量超过 uTools 同步上限（约 1MB），已切换为仅本地存储')
+  } else if (res.error) {
+    showToast(res.error)
   }
 }
 
@@ -278,18 +280,17 @@ async function checkVersion () {
   }
   versionStatus.value = 'checking'
   try {
-    const url = 'https://ghfast.top/https://raw.githubusercontent.com/Berge520/uTools_password/refs/heads/main/package.json'
-    const res = await window.services.fetchUrl(url)
+    const res = await window.services.checkLatestVersion()
     // 请求期间用户可能已关闭版本检查或开启离线模式
     if (!pref.versionCheck || pref.offlineMode) {
       versionStatus.value = 'off'
       return
     }
-    if (!res.ok || !res.data) {
+    if (!res || !res.ok || !res.text) {
       versionStatus.value = 'error'
       return
     }
-    const remote = JSON.parse(res.data)
+    const remote = JSON.parse(res.text)
     latestVersion.value = remote.version || ''
     // 字符串相等会把「本地版本更新」误报为有更新；按数值比较
     if (cmpVersion(latestVersion.value, APP_VERSION) <= 0) {
@@ -438,7 +439,7 @@ function onLock () {
         <div class="net-row" :class="{ locked: pref.offlineMode }">
           <div class="net-info">
             <div class="net-name">版本更新检查</div>
-            <div class="net-desc">启动时联网检查是否有新版本（经由代理访问 GitHub）。离线模式下自动停用。</div>
+            <div class="net-desc">联网访问 GitHub 官方地址检查是否有新版本（默认关闭）。离线模式下自动停用。</div>
           </div>
           <button
             class="switch"
@@ -604,7 +605,7 @@ function onLock () {
               <template v-if="member.syncing">
                 {{ store.syncEnabled
                   ? '数据写入 uTools 数据库，已开启『数据同步』，可自动备份到服务端并跨设备同步。'
-                  : '新数据仅保存在本机，不随 uTools 同步；云端旧副本保留。' }}
+                  : '默认仅保存在本机（不随 uTools 同步）；开启后才会写入 uTools 数据库并跨设备同步。' }}
               </template>
               <template v-else>
                 {{ member.loggedIn

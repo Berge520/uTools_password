@@ -63,7 +63,7 @@ function pickImagePath (item) {
 
 // 把 uTools 匹配到的图片内容规范化为 data URL
 // - img 匹配：payload 为 data URL / base64 字符串（个别版本为对象，含 data/dataUrl/base64）
-// - files 匹配：payload 为图片文件路径/文件对象数组（用 preload 读取）
+// - files 匹配：payload 为图片文件路径/文件对象数组（由 preload 校验类型/大小后读取）
 async function resolveImageSource (payload) {
   // 1) 数组：路径字符串数组 / 文件对象数组 / base64 字符串数组
   if (Array.isArray(payload)) {
@@ -73,7 +73,8 @@ async function resolveImageSource (payload) {
       if (typeof p === 'string' && p) {
         // 是 data URL 直接用；否则尝试按文件路径读取
         if (/^(data:image\/|https?:\/\/)/i.test(p)) return p
-        try { return window.services.readImageBase64(p) } catch (e) { /* 继续尝试下一项 */ }
+        const r = window.services.readMatchedImage(p)
+        if (r && r.ok) return r.dataUrl
       }
       // 对象里可能直接带 base64 内容
       if (item && typeof item === 'object') {
@@ -88,10 +89,8 @@ async function resolveImageSource (payload) {
     const s = payload.trim()
     if (!s) return ''
     if (/^(data:image\/|https?:\/\/)/i.test(s)) return s
-    try {
-      const r = window.services.readImageBase64(s)
-      if (r) return r
-    } catch (e) { /* 不是文件路径，按 base64 处理 */ }
+    const r = window.services.readMatchedImage(s)
+    if (r && r.ok) return r.dataUrl
     return normalizeImageBase64(s)
   }
   // 3) 对象：可能带路径，也可能直接带 base64 内容
@@ -99,7 +98,8 @@ async function resolveImageSource (payload) {
     const p = pickImagePath(payload)
     if (typeof p === 'string' && p) {
       if (/^(data:image\/|https?:\/\/)/i.test(p)) return p
-      try { return window.services.readImageBase64(p) } catch (e) { /* 继续 */ }
+      const r = window.services.readMatchedImage(p)
+      if (r && r.ok) return r.dataUrl
     }
     const b64 = payload.data || payload.dataUrl || payload.base64
     if (typeof b64 === 'string' && b64) return normalizeImageBase64(b64)
@@ -128,6 +128,20 @@ const importOpen = ref(false)
 const revealed = ref({})
 const selection = ref('all') // 'all' | 'uncat' | groupId
 const confirmState = ref({ open: false, title: '', message: '', confirmText: '确定', danger: false, onConfirm: null })
+const plainNoticeOpen = ref(false)
+
+// 明文模式提示：首次进入弹一次告知，主界面常驻横幅提醒（设置主密码后消失）
+function maybeShowPlainNotice () {
+  if (store.secured) return
+  try { if (window.localStorage.getItem('password_plain_notice') === '1') return } catch (e) {}
+  plainNoticeOpen.value = true
+}
+
+function ackPlainNotice (goSetup) {
+  try { window.localStorage.setItem('password_plain_notice', '1') } catch (e) {}
+  plainNoticeOpen.value = false
+  if (goSetup) showSettings.value = true
+}
 
 // 匹配指令入口：uTools 匹配到网址/文件/图片后进入插件，自动触发对应功能
 // 注意：必须放在相关 ref 声明之后，immediate 回调在 setup 期间同步执行，提前引用会触发 TDZ 崩溃
@@ -482,70 +496,67 @@ function onGenUse (pw) {
 }
 
 function onExport () {
-  const path = window.utools.showSaveDialog({
-    title: '导出密码备份',
-    defaultPath: `passwords_backup_${Date.now()}.json`
-  })
-  if (!path) return
-  window.services.saveTextFile(path, exportJson())
-  showToast('导出成功')
-  window.utools.shellShowItemInFolder(path)
+  const r = window.services.saveTextWithDialog(`passwords_backup_${Date.now()}.json`, exportJson(), 'json')
   moreOpen.value = false
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('导出失败：' + r.error)
+    return
+  }
+  showToast('导出成功')
+  window.utools.shellShowItemInFolder(r.path)
 }
 
 // 导出当前视图（选中分组及其子分组 / 全部 / 未分组 / 收藏）
 function onExportView () {
   const scope = selection.value
   const name = selectedName.value
-  const path = window.utools.showSaveDialog({
-    title: `导出「${name}」`,
-    defaultPath: `passwords_${name}_${Date.now()}.json`
-  })
-  if (!path) return
-  window.services.saveTextFile(path, exportScopeJson(scope))
-  showToast(`已导出「${name}」`)
-  window.utools.shellShowItemInFolder(path)
+  const r = window.services.saveTextWithDialog(`passwords_${name}_${Date.now()}.json`, exportScopeJson(scope), 'json')
   moreOpen.value = false
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('导出失败：' + r.error)
+    return
+  }
+  showToast(`已导出「${name}」`)
+  window.utools.shellShowItemInFolder(r.path)
 }
 
 // 导出为 Chrome / Edge 可导入的密码 CSV（scope：'all' 全部，其余为当前视图范围）
 function onExportCsv (scope) {
   const isAll = scope === 'all'
   const name = isAll ? '全部' : selectedName.value
-  const path = window.utools.showSaveDialog({
-    title: `导出浏览器密码 CSV（${name}）`,
-    defaultPath: `passwords_chrome_${Date.now()}.csv`,
-    filters: [{ name: 'CSV', extensions: ['csv'] }]
-  })
-  if (!path) return
   const rows = getScopeEntries(scope)
-  window.services.saveTextFile(path, buildBrowserCsv(rows))
-  showToast(`已导出 ${name}（${rows.length} 条），可在 Chrome/Edge 密码页导入`)
-  window.utools.shellShowItemInFolder(path)
+  const r = window.services.saveTextWithDialog(`passwords_chrome_${Date.now()}.csv`, buildBrowserCsv(rows), 'csv')
   moreOpen.value = false
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('导出失败：' + r.error)
+    return
+  }
+  showToast(`已导出 ${name}（${rows.length} 条），可在 Chrome/Edge 密码页导入`)
+  window.utools.shellShowItemInFolder(r.path)
 }
 
 // 导入密码：自动识别 JSON 备份 / 浏览器导出的 CSV
 function importPassword () {
   moreOpen.value = false
-  const files = window.utools.showOpenDialog({
-    title: '导入密码（JSON 备份 / 浏览器 CSV）',
-    properties: ['openFile'],
-    filters: [{ name: '密码文件（JSON / CSV）', extensions: ['json', 'csv', 'txt'] }]
-  })
-  if (!files || !files[0]) return
-  importFromFile(files[0])
+  const r = window.services.pickTextFile()
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('读取失败：' + r.error)
+    return
+  }
+  importFromText(r.text)
 }
 
 // 从文件路径读取并解析密码文件（复用：菜单导入 + uTools 文件匹配）
 function importFromFile (filePath) {
-  let text
-  try {
-    text = window.services.readFile(filePath)
-  } catch (e) {
-    showToast('读取失败：' + e.message)
+  const r = window.services.readMatchedTextFile(filePath)
+  if (!r || !r.ok) {
+    if (r && r.error) showToast('读取失败：' + r.error)
     return
   }
+  importFromText(r.text)
+}
+
+function importFromText (text) {
   // 优先按 JSON 备份解析；不是合法 JSON 再按浏览器 CSV 解析
   try {
     const data = JSON.parse(text)
@@ -765,7 +776,7 @@ const navId = computed(() => {
 function anyOverlayOpen () {
   return showForm.value || showGen.value || showSettings.value || showWifi.value || showWifiQr.value ||
     showReceive.value || showQrTool.value || !!shareEntry.value || confirmState.value.open ||
-    batchMode.value || groupBatch.value
+    plainNoticeOpen.value || batchMode.value || groupBatch.value
 }
 
 function scrollEntryIntoView (id) {
@@ -892,6 +903,7 @@ onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('click', onDocClick)
   window.addEventListener('click', onDocClickMoveMenu)
+  maybeShowPlainNotice()
   // 监测列表容器尺寸，用于虚拟列表可视高度
   if (listRef.value) {
     listViewH.value = listRef.value.clientHeight || 600
@@ -1018,6 +1030,11 @@ onBeforeUnmount(() => {
           <button class="icon-round" title="设置" @click="showSettings = true">⚙️</button>
         </div>
       </header>
+
+      <div v-if="!store.secured" class="plain-banner">
+        <span>未设置主密码：数据以明文仅保存在本机，不会同步到云端。</span>
+        <button class="plain-banner-btn" @click="showSettings = true">设置主密码</button>
+      </div>
 
       <div v-if="!batchMode" class="searchbar">
         <div class="search-box">
@@ -1225,6 +1242,15 @@ onBeforeUnmount(() => {
       @close="importOpen = false"
       @confirm="onImportConfirm"
     />
+    <ConfirmDialog
+      v-if="plainNoticeOpen"
+      title="未设置主密码"
+      message="当前数据以明文仅保存在本机（不会同步到云端），任何能访问本机文件的人都能读取。建议立即设置主密码。"
+      confirm-text="设置主密码"
+      @confirm="ackPlainNotice(true)"
+      @cancel="ackPlainNotice(false)"
+    />
+
     <ConfirmDialog
       v-if="confirmState.open"
       :title="confirmState.title"
@@ -1457,6 +1483,30 @@ onBeforeUnmount(() => {
 
 .icon-round:active {
   transform: translateY(1px);
+}
+
+.plain-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(229, 161, 61, 0.4);
+  background: rgba(229, 161, 61, 0.12);
+  color: #b07a2a;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.plain-banner-btn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+  text-decoration: underline;
 }
 
 .searchbar {

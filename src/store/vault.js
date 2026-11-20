@@ -76,11 +76,20 @@ function setQuickSearch (on) {
 }
 
 // ---------- 同步开关（存 localStorage，本地不回传）----------
+// 默认关闭：密码库属高敏感数据，只有用户主动开启后才写入可被 uTools 账号同步的 dbStorage
+function hasSyncFlag () {
+  try {
+    return window.localStorage.getItem('password_vault_sync') != null
+  } catch (e) {
+    return false
+  }
+}
+
 function loadSyncFlag () {
   try {
-    return window.localStorage.getItem('password_vault_sync') !== '0'
+    return window.localStorage.getItem('password_vault_sync') === '1'
   } catch (e) {
-    return true
+    return false
   }
 }
 
@@ -152,6 +161,20 @@ function clearFileBlob () {
 function normalizeBackend () {
   const db = readDbBlob()
   const local = readFileBlob()
+  // 明文永不上云：云端遗留的明文先落到本地，成功后再移除云端副本；
+  // 本地写失败则保留云端数据，避免迁移过程中丢数据
+  if (db != null && db.mode !== 'encrypted') {
+    let wrote = false
+    try { writeFileBlob(db); wrote = true } catch (e) {}
+    if (!wrote) return
+    try { window.utools.dbStorage.removeItem(STORAGE_KEY) } catch (e) {}
+    if (store.syncEnabled) {
+      store.syncEnabled = false
+      saveSyncFlag(false)
+      showToast('为保护数据，明文模式已切换为仅本机存储')
+    }
+    return
+  }
   if (store.syncEnabled) {
     if (db != null) {
       if (local != null) clearFileBlob()
@@ -169,6 +192,17 @@ function normalizeBackend () {
 }
 
 function persistBlob (blob) {
+  // 明文永不进入云端：无论同步开关如何都只写本地文件；
+  // 若此前同步开启，立即关闭并告知用户
+  if (blob && blob.mode !== 'encrypted') {
+    writeFileBlob(blob)
+    if (store.syncEnabled) {
+      store.syncEnabled = false
+      saveSyncFlag(false)
+      showToast('未设置主密码：数据仅保存在本机，不会同步到云端')
+    }
+    return
+  }
   if (store.syncEnabled) {
     writeDbBlob(blob)
   } else {
@@ -211,6 +245,8 @@ function saveBlobFromBackup (blob) {
 // 关闭同步时保留 dbStorage 云端副本（删除会传播到所有设备）；开启时清理本地旧副本。
 function setSyncEnabled (on) {
   on = !!on
+  // 明文数据不得进入云端：设置主密码后才允许开启同步
+  if (on && !store.secured) return { ok: false, error: '请先设置主密码，明文数据不会同步到云端' }
   if (on && !member.value.syncing) return { ok: false, blocked: true }
   if (on === store.syncEnabled) return { ok: true }
   // 先把当前内存数据落到原后端，确保迁移的是最新数据。
@@ -290,6 +326,13 @@ async function initialize () {
   const m = refreshMember()
   store.syncBlocked = !m.syncing
 
+  // 老用户兼容：从未设置过同步开关且云端已有数据 → 维持原有同步行为（写入开关，避免下次漂移）。
+  // 新安装用户没有云端数据，保持默认「仅本机」。
+  if (!hasSyncFlag() && readDbBlob() != null) {
+    store.syncEnabled = true
+    saveSyncFlag(true)
+  }
+
   try {
     normalizeBackend()
     const raw = loadBlob()
@@ -356,17 +399,12 @@ function handleDbPull () {
         showToast('其他设备修改了主密码，请重新解锁')
       }
     }
+    normalizeEntryOrder()
   } else {
-    currentBlob = null
-    masterPassword = ''
-    store.secured = false
-    store.locked = false
-    clearSessionKey()
-    store.entries = Array.isArray(incoming.entries) ? incoming.entries : []
-    store.groups = Array.isArray(incoming.groups) ? incoming.groups : []
-    showToast('已同步其他设备的数据')
+    // 明文永不上云：忽略云端推送的明文数据（可能来自旧版本设备），
+    // 避免本机被降级为明文模式
+    return
   }
-  normalizeEntryOrder()
 }
 
 function persistPlain () {

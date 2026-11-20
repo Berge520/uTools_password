@@ -162,18 +162,9 @@ export async function decodeQrFromDataUrl (dataUrl) {
  * @returns {Promise<{data:string, format:string}|null>} 解码结果；取消或失败返回 null
  */
 export async function pickAndDecodeQr () {
-  const files = window.utools.showOpenDialog({
-    title: '选择二维码 / Data Matrix 图片',
-    properties: ['openFile'],
-    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'] }]
-  })
-  if (!files || !files[0]) return null
-  try {
-    const dataUrl = window.services.readImageBase64(files[0])
-    return await decodeQrFromDataUrl(dataUrl)
-  } catch (e) {
-    return null
-  }
+  const r = window.services.pickImageDataUrl()
+  if (!r || !r.ok) return null
+  return await decodeQrFromDataUrl(r.dataUrl)
 }
 
 /**

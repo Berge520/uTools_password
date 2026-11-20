@@ -89,16 +89,6 @@ function execFileP (file, args) {
   })
 }
 
-function runShellDiag (cmd) {
-  if (!execSync) return 'child_process 不可用'
-  try {
-    const buf = execSync(cmd, { windowsHide: true })
-    return toText(buf)
-  } catch (e) {
-    return '命令执行失败：' + (e && e.message ? e.message : e)
-  }
-}
-
 // ---------- WiFi 配置读取（异步 execFile，避免 shell 拼接）----------
 async function listWifiProfilesAsync () {
   if (IS_WIN) {
@@ -500,57 +490,142 @@ function _httpGet (url, maxRedirect) {
   })
 }
 
+// ---------- 受限文件访问 ----------
+// 只处理两类来源：preload 自己弹出的对话框所选路径，或渲染层传入但带
+// 明确用途、扩展名白名单与大小上限的路径（uTools 文件/图片匹配）。
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'])
+const TEXT_EXTS = new Set(['.json', '.csv', '.txt'])
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_TEXT_BYTES = 10 * 1024 * 1024
+
+function fileExt (p) {
+  return path.extname(String(p || '')).toLowerCase()
+}
+
+function readLimited (filePath, allowedExts, maxBytes) {
+  if (!filePath || typeof filePath !== 'string') return { ok: false, error: '路径无效' }
+  if (!allowedExts.has(fileExt(filePath))) return { ok: false, error: '不支持的文件类型' }
+  let size = -1
+  try { size = fs.statSync(filePath).size } catch (e) { return { ok: false, error: '文件不存在或不可读' } }
+  if (size > maxBytes) return { ok: false, error: '文件过大' }
+  try {
+    return { ok: true, buf: fs.readFileSync(filePath) }
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+}
+
+function imageMime (p) {
+  return {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif', '.bmp': 'image/bmp', '.webp': 'image/webp'
+  }[fileExt(p)] || ''
+}
+
+function imageToDataUrl (filePath) {
+  const r = readLimited(filePath, IMAGE_EXTS, MAX_IMAGE_BYTES)
+  if (!r.ok) return r
+  return { ok: true, dataUrl: `data:${imageMime(filePath)};base64,${r.buf.toString('base64')}` }
+}
+
+function textFromFile (filePath) {
+  const r = readLimited(filePath, TEXT_EXTS, MAX_TEXT_BYTES)
+  if (!r.ok) return r
+  return { ok: true, text: r.buf.toString('utf8') }
+}
+
+function pickImageDataUrl () {
+  const files = window.utools.showOpenDialog({
+    title: '选择二维码 / Data Matrix 图片',
+    properties: ['openFile'],
+    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'] }]
+  })
+  if (!files || !files[0]) return { ok: false, canceled: true }
+  return imageToDataUrl(files[0])
+}
+
+function pickTextFile () {
+  const files = window.utools.showOpenDialog({
+    title: '导入密码（JSON 备份 / 浏览器 CSV）',
+    properties: ['openFile'],
+    filters: [{ name: '密码文件（JSON / CSV）', extensions: ['json', 'csv', 'txt'] }]
+  })
+  if (!files || !files[0]) return { ok: false, canceled: true }
+  return textFromFile(files[0])
+}
+
+function saveTextWithDialog (defaultName, text, kind) {
+  const ext = kind === 'csv' ? 'csv' : (kind === 'json' ? 'json' : 'txt')
+  const title = ext === 'csv' ? '导出浏览器密码 CSV' : (ext === 'json' ? '导出密码备份' : '保存文字')
+  const savePath = window.utools.showSaveDialog({
+    title,
+    defaultPath: path.join(window.utools.getPath('downloads'), String(defaultName || ('export-' + Date.now() + '.' + ext))),
+    buttonLabel: '保存',
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }]
+  })
+  if (!savePath) return { ok: false, canceled: true }
+  try {
+    fs.writeFileSync(savePath, String(text), { encoding: 'utf-8' })
+    return { ok: true, path: savePath }
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+}
+
+function saveImageWithDialog (defaultName, dataUrl) {
+  const m = /^data:image\/([a-z]{1,20});base64,/i.exec(String(dataUrl || ''))
+  if (!m) return { ok: false, error: '图片数据无效' }
+  const savePath = window.utools.showSaveDialog({
+    title: '保存图片',
+    defaultPath: path.join(window.utools.getPath('downloads'), String(defaultName || ('image-' + Date.now() + '.png'))),
+    buttonLabel: '保存',
+    filters: [{ name: 'PNG', extensions: ['png'] }]
+  })
+  if (!savePath) return { ok: false, canceled: true }
+  try {
+    fs.writeFileSync(savePath, String(dataUrl).substring(m[0].length), { encoding: 'base64' })
+    return { ok: true, path: savePath }
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+}
+
+// 版本检查：固定官方地址，不接受渲染层传入的任意 URL
+const VERSION_URL = 'https://raw.githubusercontent.com/Berge520/uTools_password/refs/heads/main/package.json'
+async function checkLatestVersion () {
+  let r
+  try {
+    r = await _httpGet(VERSION_URL, 3)
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+  if (!r.ok) return { ok: false, error: '请求失败' }
+  return { ok: true, text: r.data }
+}
+
 // 通过 window 对象向渲染进程注入 nodejs 能力
 window.services = {
-  // 读文件
-  readFile (file) {
-    return fs.readFileSync(file, { encoding: 'utf-8' })
+  // ---- 受限文件访问（对话框选择 + 类型/大小校验）----
+  pickImageDataUrl () {
+    return pickImageDataUrl()
   },
-
-  // 文本写入到指定路径（用于导出备份）
-  saveTextFile (filePath, text) {
-    fs.writeFileSync(filePath, text, { encoding: 'utf-8' })
-    return filePath
+  readMatchedImage (filePath) {
+    return imageToDataUrl(filePath)
   },
-
-  // 读取图片文件为 data URL（用于离线二维码识别）
-  readImageBase64 (filePath) {
-    const buf = fs.readFileSync(filePath)
-    const ext = path.extname(filePath).toLowerCase()
-    const mime =
-      {
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.gif': 'image/gif',
-        '.bmp': 'image/bmp',
-        '.webp': 'image/webp'
-      }[ext] || 'image/png'
-    return `data:${mime};base64,${buf.toString('base64')}`
+  pickTextFile () {
+    return pickTextFile()
   },
-
-  // 文本写入到下载目录
-  writeTextFile (text) {
-    const filePath = path.join(window.utools.getPath('downloads'), Date.now().toString() + '.txt')
-    fs.writeFileSync(filePath, text, { encoding: 'utf-8' })
-    return filePath
+  readMatchedTextFile (filePath) {
+    return textFromFile(filePath)
   },
-
-  // 图片写入到下载目录
-  writeImageFile (base64Url) {
-    const matchs = /^data:image\/([a-z]{1,20});base64,/i.exec(base64Url)
-    if (!matchs) return
-    const filePath = path.join(window.utools.getPath('downloads'), Date.now().toString() + '.' + matchs[1])
-    fs.writeFileSync(filePath, base64Url.substring(matchs[0].length), { encoding: 'base64' })
-    return filePath
+  saveTextWithDialog (defaultName, text, kind) {
+    return saveTextWithDialog(defaultName, text, kind)
   },
-
-  // 把图片 data URL 保存到指定路径
-  saveImage (filePath, base64Url) {
-    const matchs = /^data:image\/([a-z]{1,20});base64,/i.exec(base64Url)
-    if (!matchs) return ''
-    fs.writeFileSync(filePath, base64Url.substring(matchs[0].length), { encoding: 'base64' })
-    return filePath
+  saveImageWithDialog (defaultName, dataUrl) {
+    return saveImageWithDialog(defaultName, dataUrl)
+  },
+  checkLatestVersion () {
+    return checkLatestVersion()
   },
 
   // AES-256-GCM 加密
@@ -677,11 +752,6 @@ window.services = {
     return shellErr || ''
   },
 
-  // 诊断：返回 netsh 原始输出（解码后），便于排查
-  wifiRaw () {
-    return runShellDiag(IS_WIN ? 'netsh wlan show profiles' : 'echo not-windows')
-  },
-
   // ---- 剪贴板读取（Electron clipboard；不可用时返回空串）----
   readClipboardText () {
     try {
@@ -702,10 +772,5 @@ window.services = {
     } catch (e) {
       return ''
     }
-  },
-
-  // ---- HTTP GET（用于版本检查等远程请求）----
-  async fetchUrl (url) {
-    return _httpGet(url, 3)
   }
 }
