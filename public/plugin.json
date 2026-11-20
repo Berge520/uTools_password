@@ -12,7 +12,7 @@
   "features": [
     {
       "code": "vault",
-      "description": "本地加密密码保险库（AES-256、分组拖拽、TOTP、WiFi 二维码、离线扫码）",
+      "description": "本地密码保险库（可选主密码 AES-256 加密、分组拖拽、TOTP、WiFi 二维码、离线扫码）",
       "cmds": [
         "我的密码",
         "密码管理",
