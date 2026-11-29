@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { copyText } from '../utils/clipboard'
+import { generateTotp } from '../utils/totp'
 
 const props = defineProps({
   otp: { type: Object, required: true } // { secret, period, digits, algorithm }
@@ -13,21 +14,29 @@ const expired = ref(false)
 
 let timer = null
 let lastStep = -1
+let generating = false
 
-function tick () {
+async function tick () {
   const now = Math.floor(Date.now() / 1000)
   const step = Math.floor(now / period.value)
   remaining.value = period.value - (now % period.value)
   // remaining 取值范围是 [1, period]，<=0 永不成立；最后 5 秒标红提示即将刷新
   expired.value = remaining.value <= 5
-  if (step !== lastStep) {
+  if (step !== lastStep && !generating) {
     lastStep = step
-    code.value = window.services.generateTotp(
-      props.otp.secret,
-      period.value,
-      props.otp.digits || 6,
-      props.otp.algorithm || 'sha1'
-    )
+    generating = true
+    try {
+      code.value = await generateTotp(
+        props.otp.secret,
+        period.value,
+        props.otp.digits || 6,
+        props.otp.algorithm || 'sha1'
+      )
+    } catch (e) {
+      code.value = ''
+    } finally {
+      generating = false
+    }
   }
 }
 

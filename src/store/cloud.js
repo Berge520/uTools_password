@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { getBackupBlob, saveBlobFromBackup } from './vault'
+import { sha256Hex } from '../utils/hash'
 
 const KEY = 'password_webdav'
 
@@ -244,7 +245,7 @@ export async function backupNow () {
     blob
   }
   const body = JSON.stringify(obj)
-  const checksum = window.services.sha256(body)
+  const checksum = await sha256Hex(body)
   const payload = JSON.stringify({ ...obj, checksum })
 
   const dr = await ensureRemoteDir()
@@ -263,7 +264,7 @@ export async function backupNow () {
   try {
     const parsed = JSON.parse(rb.data)
     const rbBody = JSON.stringify({ app: parsed.app, version: parsed.version, exportedAt: parsed.exportedAt, blob: parsed.blob })
-    if (window.services.sha256(rbBody) !== (parsed.checksum || checksum)) {
+    if (await sha256Hex(rbBody) !== (parsed.checksum || checksum)) {
       return { ok: false, error: '上传后校验失败：校验和不匹配，备份可能已损坏' }
     }
     rbData = parsed
@@ -310,7 +311,7 @@ export async function restoreNow (name) {
 
   // 完整性校验：备份带校验和时，恢复前须校验通过，防止恢复损坏数据
   if (data.checksum) {
-    const recalc = window.services.sha256(JSON.stringify({
+    const recalc = await sha256Hex(JSON.stringify({
       app: data.app, version: data.version, exportedAt: data.exportedAt, blob
     }))
     if (recalc !== data.checksum) {
@@ -356,7 +357,7 @@ export async function previewRemote (name) {
   if (!blob || (typeof blob !== 'object')) return { ok: false, error: '备份内容无效' }
   // 预览时也校验完整性，避免用户点击恢复后才被告知备份损坏
   if (data.checksum) {
-    const recalc = window.services.sha256(JSON.stringify({
+    const recalc = await sha256Hex(JSON.stringify({
       app: data.app, version: data.version, exportedAt: data.exportedAt, blob
     }))
     if (recalc !== data.checksum) {
@@ -386,11 +387,11 @@ export async function exportLocal () {
     blob
   }
   const body = JSON.stringify(obj)
-  const checksum = window.services.sha256(body)
+  const checksum = await sha256Hex(body)
   const payload = JSON.stringify({ ...obj, checksum })
   const { stem, ext } = splitName(defaultName())
   const name = versionName(stem, ext, new Date())
-  const r = await window.services.saveFileDialog(name, payload)
+  const r = window.services.saveTextWithDialog(name, payload, 'json')
   if (!r) return { ok: false, error: '导出失败' }
   return r.ok ? { ok: true, path: r.path } : (r.canceled ? { ok: false, canceled: true } : { ok: false, error: r.error || '导出失败' })
 }

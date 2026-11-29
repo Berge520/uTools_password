@@ -106,8 +106,7 @@ export async function freshCloud (opts = {}) {
       calls.propfind.push(url)
       if (opts.propfind) return opts.propfind(url)
       return { ok: true, xml: opts.xml || '' }
-    },
-    sha256: (t) => 'hash-' + t.length
+    }
   })
   const c = await import(`../src/store/cloud.js?case=${++seq}`)
   return { env, c, calls, remote }
