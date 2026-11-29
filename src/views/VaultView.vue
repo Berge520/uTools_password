@@ -1,13 +1,11 @@
 <script setup>
-import { ref, reactive, computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import {
   store,
   addEntry,
   addEntries,
   updateEntry,
   deleteEntry,
-  deleteEntries,
-  moveEntries,
   toggleFavorite,
   clearEntries,
   moveEntry,
@@ -30,6 +28,8 @@ import { copyText } from '../utils/clipboard'
 import { parseBrowserCsv, buildBrowserCsv } from '../utils/browserCsv'
 import { decodeQrFromDataUrl, normalizeImageBase64 } from '../utils/qrScan'
 import { parseShareText } from '../utils/shareParse'
+import { useVirtualList, EST_H, CARD_GAP } from '../composables/useVirtualList'
+import { useBatchOps } from '../composables/useBatchOps'
 import TotpCode from '../components/TotpCode.vue'
 import GroupNode from '../components/GroupNode.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -184,85 +184,6 @@ watch(() => store.pendingAction, (action) => {
   store.pendingAction = null
 }, { immediate: true })
 
-// ---------- 批量管理 ----------
-const batchMode = ref(false)
-const selectedIds = ref({})      // id -> true
-const moveMenuOpen = ref(false)
-const moveMenuRef = ref(null)
-
-const selectedCount = computed(() => Object.keys(selectedIds.value).length)
-const hasSelection = computed(() => selectedCount.value > 0)
-
-function enterBatch () {
-  batchMode.value = true
-  selectedIds.value = {}
-  moveMenuOpen.value = false
-}
-
-function exitBatch () {
-  batchMode.value = false
-  selectedIds.value = {}
-  moveMenuOpen.value = false
-}
-
-function toggleSelect (id) {
-  if (selectedIds.value[id]) {
-    delete selectedIds.value[id]
-  } else {
-    selectedIds.value[id] = true
-  }
-}
-
-function selectAllVisible () {
-  filtered.value.forEach((e) => { selectedIds.value[e.id] = true })
-}
-
-function invertVisible () {
-  filtered.value.forEach((e) => {
-    if (selectedIds.value[e.id]) delete selectedIds.value[e.id]
-    else selectedIds.value[e.id] = true
-  })
-}
-
-function batchCopy () {
-  const list = store.entries.filter((e) => selectedIds.value[e.id])
-  if (!list.length) return
-  const lines = list.map((e) => `${e.title || ''}\t${e.username || ''}\t${e.password || ''}\t${e.url || ''}`)
-  copyText(lines.join('\n'), { label: ` ${list.length} 条（标题/账号/密码/网址）` })
-}
-
-function batchDelete () {
-  const ids = Object.keys(selectedIds.value)
-  if (!ids.length) return
-  confirmState.value = {
-    open: true,
-    title: '删除所选',
-    message: `确定删除选中的 ${ids.length} 条密码？此操作不可恢复。`,
-    confirmText: '删除',
-    danger: true,
-    onConfirm: () => {
-      deleteEntries(ids)
-      showToast(`已删除 ${ids.length} 条`)
-      exitBatch()
-    }
-  }
-}
-
-function batchMoveTo (groupId) {
-  const ids = Object.keys(selectedIds.value)
-  if (!ids.length) return
-  moveEntries(ids, groupId)
-  showToast(`已移动 ${ids.length} 条`)
-  moveMenuOpen.value = false
-  exitBatch()
-}
-
-function onDocClickMoveMenu (e) {
-  if (moveMenuOpen.value && moveMenuRef.value && !moveMenuRef.value.contains(e.target)) {
-    moveMenuOpen.value = false
-  }
-}
-
 const rootGroups = computed(() => store.groups.filter((g) => !g.parentId))
 
 const selectedName = computed(() => {
@@ -322,108 +243,25 @@ const counts = computed(() => {
   return { total: store.entries.length, totp }
 })
 
-// ---------- 列表虚拟化（大库滚动/渲染优化）----------
-// 仅渲染可视区 ± 余量的卡片，DOM 数量恒定，1000+ 条滚动不卡顿
-const listRef = ref(null)
-const listViewH = ref(600)      // 列表容器可视高度
-const scrollTop = ref(0)        // 当前滚动位置
-const heightCache = reactive({}) // id -> 实测卡片高度（不含间距）
-const cardEls = new Map()
-let listResizeObserver = null
-const EST_H = 104               // 未测量时的预估高度（与卡片最小高度一致）
-const CARD_GAP = 10             // 卡片 margin-bottom
-const OVERSCAN_PX = 300         // 视口上下额外渲染的像素余量
+// ---------- 批量管理（拆到 composable）----------
+const {
+  batchMode, selectedIds, moveMenuOpen, moveMenuRef,
+  selectedCount, hasSelection,
+  enterBatch, exitBatch, toggleSelect, selectAllVisible, invertVisible,
+  batchCopy, batchDelete, batchMoveTo, onDocClickMoveMenu
+} = useBatchOps(filtered, confirmState)
 
-function onListScroll () {
-  if (listRef.value) scrollTop.value = listRef.value.scrollTop
-}
-
-// ---------- 自绘滚动条 ----------
-// 原生 ::-webkit-scrollbar 在 uTools 环境被忽略，改用 JS 绘制随主题变量变化的滑块
-const sb = computed(() => {
-  const ch = layout.value.totalH || 0
-  if (ch <= listViewH.value + 1) return { show: false, h: 0, top: 0 }
-  const h = Math.max(30, Math.round((listViewH.value * listViewH.value) / ch))
-  const maxTop = listViewH.value - h
-  const top = maxTop <= 0 ? 0 : Math.round((scrollTop.value / (ch - listViewH.value)) * maxTop)
-  return { show: true, h, top }
-})
-
-const sbDragging = ref(false)
-let sbDragStartY = 0
-let sbDragStartScroll = 0
-
-function onSbDown (e) {
-  if (!sb.value.show) return
-  e.preventDefault()
-  sbDragging.value = true
-  sbDragStartY = e.clientY
-  sbDragStartScroll = scrollTop.value
-  window.addEventListener('mousemove', onSbMove)
-  window.addEventListener('mouseup', onSbUp)
-}
-
-function onSbMove (e) {
-  if (!sbDragging.value) return
-  const ch = layout.value.totalH || 0
-  const trackH = listViewH.value - sb.value.h
-  if (ch <= listViewH.value || trackH <= 0) return
-  const dy = e.clientY - sbDragStartY
-  const target = sbDragStartScroll + (dy / trackH) * (ch - listViewH.value)
-  const clamped = Math.max(0, Math.min(target, ch - listViewH.value))
-  if (listRef.value) listRef.value.scrollTop = clamped
-  scrollTop.value = clamped
-}
-
-function onSbUp () {
-  sbDragging.value = false
-  window.removeEventListener('mousemove', onSbMove)
-  window.removeEventListener('mouseup', onSbUp)
-}
-
-// 记录已渲染卡片的真实高度，用于精确计算遮垫高度与窗口范围
-function setCardRef (id, el) {
-  if (!el) { cardEls.delete(id); return }
-  cardEls.set(id, el)
-  if (heightCache[id] != null) return
-  requestAnimationFrame(() => {
-    const dom = cardEls.get(id)
-    if (dom) {
-      const h = dom.getBoundingClientRect().height
-      if (h > 0) heightCache[id] = h
-    }
-  })
-}
-
-const layout = computed(() => {
-  const list = filtered.value
-  const n = list.length
-  if (!n) return { visible: [], topPx: 0, bottomPx: 0, totalH: 0 }
-  // 各卡片高度前缀和（含卡片间距），用于 O(n) 定位窗口
-  const prefix = new Array(n + 1)
-  prefix[0] = 0
-  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + (heightCache[list[i].id] || EST_H) + CARD_GAP
-  const totalH = prefix[n] - CARD_GAP
-  const top = Math.min(scrollTop.value, totalH)
-  let start = 0
-  while (start < n - 1 && prefix[start + 1] <= top) start++
-  let end = start
-  const limit = top + listViewH.value + OVERSCAN_PX
-  while (end < n - 1 && prefix[end + 1] < limit) end++
-  return {
-    visible: list.slice(start, end + 1),
-    topPx: Math.max(0, prefix[start]),
-    bottomPx: Math.max(0, totalH - prefix[end + 1]),
-    totalH
-  }
-})
-
-// 切换分组 / 更新搜索词 / 增删条目时，滚动回到顶部并清除键盘选中，避免定位错乱
-watch([() => selection.value, () => keyword.value, () => store.entries.length], () => {
-  navIndex.value = -1
-  scrollTop.value = 0
-  if (listRef.value) listRef.value.scrollTop = 0
-})
+// ---------- 列表虚拟化 + 自绘滚动条（拆到 composable）----------
+// 切换分组 / 更新搜索词 / 增删条目时回顶并清键盘选中，避免定位错乱。
+const {
+  listRef, listViewH, scrollTop, heightCache, cardEls,
+  onListScroll, sb, sbDragging, onSbDown, onSbMove, onSbUp,
+  setCardRef, layout, observeList, stopObserve
+} = useVirtualList(
+  filtered,
+  [() => selection.value, () => keyword.value, () => store.entries.length],
+  () => { navIndex.value = -1 }
+)
 
 function openAdd () {
   editing.value = null
@@ -905,19 +743,13 @@ onMounted(() => {
   window.addEventListener('click', onDocClickMoveMenu)
   maybeShowPlainNotice()
   // 监测列表容器尺寸，用于虚拟列表可视高度
-  if (listRef.value) {
-    listViewH.value = listRef.value.clientHeight || 600
-    listResizeObserver = new ResizeObserver(() => {
-      if (listRef.value) listViewH.value = listRef.value.clientHeight || 600
-    })
-    listResizeObserver.observe(listRef.value)
-  }
+  observeList()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('click', onDocClick)
-  if (listResizeObserver) listResizeObserver.disconnect()
+  stopObserve()
 })
 </script>
 

@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { showToast } from '../utils/toast'
 import { member, refreshMember } from './member'
+import { generateId, toPlain, blobBytes, flattenGroups } from './vaultHelpers'
 
 // utools.dbStorage 存储键
 const STORAGE_KEY = 'password_vault'
@@ -27,18 +28,6 @@ const store = reactive({
 
 let currentBlob = null  // 加密模式下的密文对象
 let masterPassword = ''  // 仅存在于内存的主密码
-
-function generateId () {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
-}
-
-// 生成可跨上下文克隆的纯对象（Vue 响应式代理不能被 structuredClone，须先转纯数据）
-// 条目/分组均为原始类型字段，浅拷贝即可，避免对全量数据做 JSON 序列化深拷贝（大库卡顿主因）
-function toPlain (value) {
-  if (Array.isArray(value)) return value.map((v) => (v && typeof v === 'object' ? { ...v } : v))
-  if (value && typeof value === 'object') return { ...value }
-  return value
-}
 
 // ---------- 自动锁定分钟数（存 localStorage）----------
 function loadAutoLock () {
@@ -105,14 +94,6 @@ function readDbBlob () {
 }
 
 // 计算 blob 序列化后的 UTF-8 字节数（dbStorage 以字节计上限）
-function blobBytes (blob) {
-  try {
-    return new TextEncoder().encode(JSON.stringify(blob)).length
-  } catch (e) {
-    return 0
-  }
-}
-
 // uTools dbStorage 写入一旦超过单键上限会直接抛错导致插件崩溃。
 // 遇超限时改用本地文件存储并关闭同步，保证数据不丢、不再报 “doc max size 1M”。
 // 注意：不得删除 dbStorage 里的云端副本——删除会经 uTools 同步传播到所有设备。
@@ -472,10 +453,14 @@ function verifyPassword (pw) {
 // 会话密钥（宽限期自动解锁）。仅在设定了自动锁定时才保存密钥；锁定/过期即删除
 let sessionKey = null
 
+// 会话密钥文件为明文，宽限期不宜过长：即使自动锁定设得更久，也最多保留 5 分钟
+const SESSION_MAX_MINUTES = 5
+
 function saveSessionKey () {
   if (!store.secured || !sessionKey || !store.autoLockMinutes) return
   try {
-    window.services.storeSession({ key: sessionKey, expireAt: Date.now() + store.autoLockMinutes * 60000 })
+    const minutes = Math.min(store.autoLockMinutes, SESSION_MAX_MINUTES)
+    window.services.storeSession({ key: sessionKey, expireAt: Date.now() + minutes * 60000 })
   } catch (e) {}
 }
 
@@ -613,18 +598,6 @@ function findGroup (id) {
 }
 
 // 把分组树拍平为带层级深度的列表（用于下拉选择等）：[{ id, name, depth }]
-function flattenGroups (groups) {
-  const list = []
-  const walk = (parentId, depth) => {
-    groups.filter((g) => (g.parentId || null) === parentId).forEach((g) => {
-      list.push({ id: g.id, name: g.name, depth })
-      walk(g.id, depth + 1)
-    })
-  }
-  walk(null, 0)
-  return list
-}
-
 function addGroup (name, parentId = null) {
   const group = { id: generateId(), name: name || '新分组', parentId: parentId || null }
   store.groups.push(group)

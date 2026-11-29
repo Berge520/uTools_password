@@ -13,160 +13,21 @@ import {
 } from '../store/vault'
 import { member, refreshMember } from '../store/member'
 import { theme, setTheme } from '../store/theme'
-import { cloud, loadCloud, saveCloud, testConnection, backupNow, restoreNow, previewRemote, listRemoteBackups, exportLocal } from '../store/cloud'
+import { cloud, loadCloud, saveCloud } from '../store/cloud'
 import { pref, loadPref, savePref } from '../store/pref'
 import { showToast } from '../utils/toast'
+import { useWebDav } from '../composables/useWebDav'
 import pkg from '../../package.json'
 
 const emit = defineEmits(['close'])
 
-const webdavBusy = ref(false)
-const webdavMsg = ref('')
-const restoreConfirm = ref(false)
-const backupConfirm = ref(false)
-const restorePreview = ref(null)
-const restoreList = ref([])          // 云端备份列表 [{name,date,legacy}]
-const restoreSelecting = ref(false)  // 是否处于版本选择阶段
-const selectedBackup = ref(null)     // 选中的备份文件名
-
-function toggleCloud () {
-  if (pref.offlineMode) {
-    showToast('离线模式下云备份已停用，请先关闭离线模式')
-    return
-  }
-  cloud.enabled = !cloud.enabled
-  saveCloud()
-  webdavMsg.value = ''
-}
-
-async function onWebdavTest () {
-  saveCloud()
-  webdavBusy.value = true
-  webdavMsg.value = ''
-  try {
-    const r = await testConnection()
-    webdavMsg.value = r.ok ? '✅ 连接成功' : ('❌ ' + (r.error || '失败'))
-  } catch (e) {
-    webdavMsg.value = '❌ ' + (e && e.message ? e.message : '连接失败')
-  } finally {
-    webdavBusy.value = false
-  }
-}
-
-function onWebdavBackupClick () {
-  // 明文安全增强：未开启主密码时，备份前先警告（防止明文密码直接上传云端）
-  if (!store.secured) {
-    backupConfirm.value = true
-    webdavMsg.value = ''
-    return
-  }
-  onWebdavBackup()
-}
-
-async function onWebdavBackup () {
-  backupConfirm.value = false
-  webdavBusy.value = true
-  webdavMsg.value = ''
-  try {
-    const r = await backupNow()
-    if (!r.ok) {
-      webdavMsg.value = '❌ ' + (r.error || '失败')
-    } else if (r.plain) {
-      webdavMsg.value = '✅ 备份成功（数据为明文，未加密上传；云端已保留最近 ' + (r.kept || 3) + ' 份）'
-    } else {
-      webdavMsg.value = '✅ 备份成功（已加密上传；云端已保留最近 ' + (r.kept || 3) + ' 份）'
-    }
-  } catch (e) {
-    webdavMsg.value = '❌ ' + (e && e.message ? e.message : '备份失败')
-  } finally {
-    webdavBusy.value = false
-  }
-}
-
-// 点击「从云端恢复」：先拉取云端备份列表，弹出版本选择，选中后再预览并确认
-async function openRestoreConfirm () {
-  webdavMsg.value = ''
-  restoreConfirm.value = true
-  restoreSelecting.value = true
-  restorePreview.value = null
-  selectedBackup.value = null
-  webdavBusy.value = true
-  try {
-    const r = await listRemoteBackups()
-    if (!r.ok) {
-      restoreConfirm.value = false
-      webdavMsg.value = '❌ ' + (r.error || '失败')
-    } else if (!r.backups.length) {
-      restoreConfirm.value = false
-      webdavMsg.value = '❌ 云端暂无备份'
-    } else {
-      restoreList.value = r.backups
-    }
-  } catch (e) {
-    restoreConfirm.value = false
-    webdavMsg.value = '❌ ' + (e && e.message ? e.message : '读取备份列表失败')
-  } finally {
-    webdavBusy.value = false
-  }
-}
-
-// 用户选中某个备份版本后：读取该版本摘要，进入预览确认阶段
-async function selectBackup (name) {
-  webdavBusy.value = true
-  try {
-    const r = await previewRemote(name)
-    if (!r.ok) {
-      webdavMsg.value = '❌ ' + (r.error || '失败')
-      return
-    }
-    selectedBackup.value = name
-    restorePreview.value = r
-    restoreSelecting.value = false
-  } catch (e) {
-    webdavMsg.value = '❌ ' + (e && e.message ? e.message : '读取备份失败')
-  } finally {
-    webdavBusy.value = false
-  }
-}
-
-// 从预览阶段返回版本选择
-function backToList () {
-  restoreSelecting.value = true
-  restorePreview.value = null
-  selectedBackup.value = null
-}
-
-async function onWebdavRestore () {
-  restoreConfirm.value = false
-  webdavBusy.value = true
-  webdavMsg.value = ''
-  try {
-    const r = await restoreNow(selectedBackup.value)
-    webdavMsg.value = r.ok ? ('✅ 已从云端恢复' + (r.encrypted ? '（加密数据，需输入主密码）' : '')) : ('❌ ' + (r.error || '失败'))
-    if (r.ok) emit('close')
-  } catch (e) {
-    webdavMsg.value = '❌ ' + (e && e.message ? e.message : '恢复失败')
-  } finally {
-    webdavBusy.value = false
-  }
-}
-
-async function onWebdavExport () {
-  webdavBusy.value = true
-  webdavMsg.value = ''
-  try {
-    const r = await exportLocal()
-    if (r.ok) {
-      webdavMsg.value = '✅ 已导出到本地：' + r.path
-    } else if (!r.canceled) {
-      webdavMsg.value = '❌ ' + (r.error || '导出失败')
-    }
-  } catch (e) {
-    webdavMsg.value = '❌ ' + (e && e.message ? e.message : '导出失败')
-  } finally {
-    webdavBusy.value = false
-  }
-}
+// ---------- WebDAV 云备份（逻辑拆到 composable）----------
+const {
+  webdavBusy, webdavMsg, webdavInsecure,
+  restoreConfirm, backupConfirm, restorePreview, restoreList, restoreSelecting, selectedBackup,
+  toggleCloud, onWebdavTest, onWebdavBackupClick, onWebdavBackup,
+  openRestoreConfirm, selectBackup, backToList, onWebdavRestore, onWebdavExport
+} = useWebDav(() => emit("close"))
 
 const themeOptions = [
   { key: 'light', label: '亮色', icon: '☀️' },
@@ -513,6 +374,9 @@ function onLock () {
             <label>服务器地址</label>
             <input v-model="cloud.url" class="input" placeholder="https://dav.example.com/webdav/" @change="saveCloud" />
           </div>
+          <div v-if="webdavInsecure" class="cloud-note offline">
+            当前使用 http（非加密）连接，账号密码会以明文在网络上传输，建议改用 https。
+          </div>
           <div class="field-row">
             <div class="field">
               <label>用户名</label>
@@ -522,6 +386,9 @@ function onLock () {
               <label>密码</label>
               <input v-model="cloud.pass" class="input" type="password" placeholder="应用密码" @change="saveCloud" />
             </div>
+          </div>
+          <div class="cloud-note">
+            建议在服务器端创建应用专用密码，不要直接使用主账号密码；凭据仅保存在本机。
           </div>
           <div class="field">
             <label>子路径（可选）</label>

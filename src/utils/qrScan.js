@@ -82,13 +82,21 @@ function looksLikeGbk (u8) {
  */
 async function decodeWithZxing (img) {
   try {
-    const {
-      BrowserDatamatrixCodeReader,
-      HTMLCanvasElementLuminanceSource,
-      HybridBinarizer,
-      BinaryBitmap,
-      DecodeHintType
-    } = await import('@zxing/library')
+    // 按子路径只引入 Data Matrix 识别所需模块，避免整个 @zxing/library
+    // index 把一维码 / QR / PDF417 等 reader 全量打进 chunk。
+    const [
+      { BrowserDatamatrixCodeReader },
+      { HTMLCanvasElementLuminanceSource },
+      { HybridBinarizer },
+      { BinaryBitmap },
+      { DecodeHintType }
+    ] = await Promise.all([
+      import('@zxing/library/esm/browser/BrowserDatamatrixCodeReader.js'),
+      import('@zxing/library/esm/browser/HTMLCanvasElementLuminanceSource.js'),
+      import('@zxing/library/esm/core/common/HybridBinarizer.js'),
+      import('@zxing/library/esm/core/BinaryBitmap.js'),
+      import('@zxing/library/esm/core/DecodeHintType.js')
+    ])
     const canvas = document.createElement('canvas')
     const scale = Math.min(1, MAX_DIM / Math.max(img.naturalWidth, img.naturalHeight))
     canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
@@ -152,7 +160,7 @@ export async function decodeQrFromDataUrl (dataUrl) {
     // QR 识别失败 → ZXing 兜底（Data Matrix 等）
     return await decodeWithZxing(img)
   } catch (e) {
-    console.error('qr decode error', e)
+    if (import.meta.env.DEV) console.error('qr decode error', e)
     return null
   }
 }
