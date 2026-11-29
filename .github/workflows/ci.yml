@@ -15,5 +15,11 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm test
+      # 先构建：dist-artifacts 校验测试依赖发行产物存在
       - run: npm run build
+      - name: 逻辑与静态校验
+        run: npm run test:unit
+      - name: UI 组件测试
+        run: npm run test:ui
+      - name: uTools 审核自查
+        run: npm run selfcheck
