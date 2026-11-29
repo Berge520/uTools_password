@@ -16,25 +16,26 @@ function apply (t) {
   })
 }
 
+// 主题属于本机界面偏好：只存 localStorage，不写入随账号同步的 dbStorage。
+// 旧版曾把主题写在 dbStorage，首次读取时迁移一次到 localStorage。
 function read () {
   try {
-    if (window.utools && window.utools.dbStorage) {
-      return window.utools.dbStorage.getItem(KEY) || null
-    }
+    const v = window.localStorage.getItem(KEY)
+    if (v) return v
   } catch (e) {}
   try {
-    return window.localStorage.getItem(KEY)
+    if (window.utools && window.utools.dbStorage) {
+      const v = window.utools.dbStorage.getItem(KEY)
+      if (v) {
+        try { window.localStorage.setItem(KEY, v) } catch (e) {}
+        return v
+      }
+    }
   } catch (e) {}
   return null
 }
 
 function write (t) {
-  try {
-    if (window.utools && window.utools.dbStorage) {
-      window.utools.dbStorage.setItem(KEY, t)
-      return
-    }
-  } catch (e) {}
   try {
     window.localStorage.setItem(KEY, t)
   } catch (e) {}
