@@ -38,10 +38,17 @@ function legacyBlob (plaintext, password, iterations) {
 test('新密文记录迭代数且可正常往返解密', () => {
   const s = loadPreload()
   const blob = s.encryptData('hello 密码', 'pw')
-  assert.equal(typeof blob.iter, 'number', '新密文必须记录迭代数，为将来升级做准备')
-  assert.ok(blob.iter >= 100000, '迭代数不得低于旧版基线: ' + blob.iter)
+  assert.equal(typeof blob.iter, 'number', '新密文必须记录迭代数')
+  assert.equal(blob.iter, 600000, '新密文应使用 OWASP 推荐的 60 万次迭代')
   assert.equal(s.decryptData(blob, 'pw'), 'hello 密码')
   assert.throws(() => s.decryptData(blob, 'wrong'))
+})
+
+test('旧版 10 万次迭代的密文仍可解密（向下兼容）', () => {
+  const s = loadPreload()
+  const old = legacyBlob('旧数据', 'pw', 100000)
+  old.iter = 100000
+  assert.equal(s.decryptData(old, 'pw'), '旧数据')
 })
 
 test('无迭代数字段的旧密文仍按 10 万次解密（向后兼容）', () => {

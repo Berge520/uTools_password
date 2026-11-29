@@ -160,9 +160,9 @@ async function getWifiPasswordAsync (name) {
 }
 
 // PBKDF2 迭代数：密文里记录 iter，解密按记录值进行（无 iter 的旧密文按 10 万次）。
-// 暂不提高默认值：旧版本插件不识别 iter，会按 10 万次派生导致跨设备读不了新密文；
-// 待下次大版本统一升级时把 PBKDF2_ITER 改为 600000 即可（旧库仍可读）。
-const PBKDF2_ITER = 100000
+// 新密文用 60 万次（OWASP 现行推荐）；旧库自带 iter，仍按各自记录值解密，向下兼容。
+// 注意：旧版本插件不识别 60 万的 iter，会按 10 万派生而读不了新密文——跨设备混用需同版本升级。
+const PBKDF2_ITER = 600000
 const PBKDF2_ITER_LEGACY = 100000
 const PBKDF2_ITER_MAX = 10000000 // 异常/恶意密文不得用超大迭代数拖死解密
 
@@ -251,6 +251,30 @@ function decryptDataWithKey(blob, keyBase64) {
 }
 
 // ---------- WebDAV 云备份（HTTP/HTTPS + Basic 认证）----------
+// 目标 origin 校验：只向设置里保存的服务器发送 Basic 凭据。
+// 渲染层被注入时，即便能调用 webdav* 传入任意 URL，也无法把账号密码发往第三方主机。
+// 读不到配置（preload 无法访问 localStorage）时放行，保持兼容。
+function webdavOriginAllowed (url) {
+  let configured = ''
+  try {
+    const raw = window.localStorage && window.localStorage.getItem('password_webdav')
+    if (raw) {
+      const cfg = JSON.parse(raw)
+      let base = String(cfg.url || '').trim()
+      if (base && !/^https?:\/\//i.test(base)) base = 'https://' + base
+      configured = base
+    }
+  } catch (e) {}
+  if (!configured) return true
+  try {
+    const want = new URL(url)
+    const allow = new URL(configured)
+    return want.protocol === allow.protocol && want.host === allow.host
+  } catch (e) {
+    return false
+  }
+}
+
 function webdavRequest (method, url, user, pwd, body) {
   return new Promise((resolve) => {
     try {
@@ -259,6 +283,14 @@ function webdavRequest (method, url, user, pwd, body) {
         u = new URL(url)
       } catch (e) {
         resolve({ ok: false, error: '地址无效' })
+        return
+      }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        resolve({ ok: false, error: '仅支持 http/https 地址' })
+        return
+      }
+      if (!webdavOriginAllowed(url)) {
+        resolve({ ok: false, error: '目标服务器与已配置的 WebDAV 地址不一致' })
         return
       }
       const secure = u.protocol === 'https:'
@@ -321,35 +353,6 @@ function webdavMkcol (url, user, pwd) {
   return webdavRequest('MKCOL', url, user, pwd)
 }
 
-// 计算字符串 SHA-256 十六进制摘要（用于备份完整性校验）
-function sha256 (text) {
-  if (typeof text !== 'string') text = JSON.stringify(text)
-  return crypto.createHash('sha256').update(text, 'utf8').digest('hex')
-}
-
-// 弹出保存对话框并写入文本；用户取消返回 { ok:false, canceled:true }
-async function saveFileDialog (defaultName, text) {
-  try {
-    if (window.utools && typeof window.utools.showSaveDialog === 'function') {
-      const savePath = await window.utools.showSaveDialog({
-        title: '导出备份',
-        defaultPath: path.join(window.utools.getPath('downloads'), defaultName),
-        buttonLabel: '保存',
-        filters: [{ name: 'JSON', extensions: ['json'] }]
-      })
-      if (!savePath) return { ok: false, canceled: true }
-      fs.writeFileSync(savePath, text, { encoding: 'utf-8' })
-      return { ok: true, path: savePath }
-    }
-    // 兜底：无保存对话框 API 时直接写入下载目录
-    const fp = path.join(window.utools.getPath('downloads'), defaultName)
-    fs.writeFileSync(fp, text, { encoding: 'utf-8' })
-    return { ok: true, path: fp }
-  } catch (e) {
-    return { ok: false, error: e.message }
-  }
-}
-
 // 列出目录下的条目（PROPFIND Depth:1），用于多版本备份的列举与清理
 function webdavPropfind (url, user, pwd) {
   return new Promise((resolve) => {
@@ -359,6 +362,14 @@ function webdavPropfind (url, user, pwd) {
         u = new URL(url)
       } catch (e) {
         resolve({ ok: false, error: '地址无效' })
+        return
+      }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        resolve({ ok: false, error: '仅支持 http/https 地址' })
+        return
+      }
+      if (!webdavOriginAllowed(url)) {
+        resolve({ ok: false, error: '目标服务器与已配置的 WebDAV 地址不一致' })
         return
       }
       const secure = u.protocol === 'https:'
@@ -408,53 +419,6 @@ function webdavPropfind (url, user, pwd) {
   })
 }
 
-// Base32 解码（RFC 4648），忽略空白 / 等号
-function base32Decode (str) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
-  const clean = String(str).toUpperCase().replace(/[\s=\-]/g, '')
-  let bits = 0
-  let value = 0
-  const out = []
-  for (const c of clean) {
-    const idx = alphabet.indexOf(c)
-    if (idx === -1) continue
-    value = (value << 5) | idx
-    bits += 5
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 0xff)
-      bits -= 8
-    }
-  }
-  return Buffer.from(out)
-}
-
-// RFC 6238 TOTP：返回当前动态码
-function generateTotp (secret, period, digits, algorithm) {
-  if (!secret || !period) return ''
-  try {
-    const key = base32Decode(secret)
-    if (key.length === 0) return ''
-    const counter = Math.floor(Date.now() / 1000 / period)
-    const msg = Buffer.alloc(8)
-    let c = counter
-    for (let i = 7; i >= 0; i--) {
-      msg[i] = c & 0xff
-      c = Math.floor(c / 256)
-    }
-    const hmac = crypto.createHmac(algorithm || 'sha1', key).update(msg).digest()
-    const offset = hmac[hmac.length - 1] & 0x0f
-    const bin =
-      ((hmac[offset] & 0x7f) << 24) |
-      (hmac[offset + 1] << 16) |
-      (hmac[offset + 2] << 8) |
-      hmac[offset + 3]
-    const code = bin % Math.pow(10, digits || 6)
-    return String(code).padStart(digits || 6, '0')
-  } catch (e) {
-    return ''
-  }
-}
-
 // HTTP GET（支持 3xx 重定向，用于版本检查等远程请求）
 function _httpGet (url, maxRedirect) {
   return new Promise((resolve) => {
@@ -502,9 +466,27 @@ function fileExt (p) {
   return path.extname(String(p || '')).toLowerCase()
 }
 
-function readLimited (filePath, allowedExts, maxBytes) {
+// 渲染层传入的路径（uTools files/img 匹配）只允许落在下载目录或系统临时目录。
+// 对话框自选的路径可信，不走这道校验。
+function pathInAllowedDir (filePath) {
+  const dirs = []
+  try {
+    const d = window.utools.getPath('downloads')
+    if (d) dirs.push(d)
+  } catch (e) {}
+  try { dirs.push(require('node:os').tmpdir()) } catch (e) {}
+  const target = path.resolve(String(filePath || '')).toLowerCase()
+  return dirs.some(d => {
+    const base = path.resolve(d).toLowerCase()
+    return target === base || target.startsWith(base + path.sep)
+  })
+}
+
+// fromDialog=true 表示路径来自 preload 自己弹出的对话框，免目录校验。
+function readLimited (filePath, allowedExts, maxBytes, fromDialog) {
   if (!filePath || typeof filePath !== 'string') return { ok: false, error: '路径无效' }
   if (!allowedExts.has(fileExt(filePath))) return { ok: false, error: '不支持的文件类型' }
+  if (!fromDialog && !pathInAllowedDir(filePath)) return { ok: false, error: '文件路径不在允许范围内' }
   let size = -1
   try { size = fs.statSync(filePath).size } catch (e) { return { ok: false, error: '文件不存在或不可读' } }
   if (size > maxBytes) return { ok: false, error: '文件过大' }
@@ -522,14 +504,14 @@ function imageMime (p) {
   }[fileExt(p)] || ''
 }
 
-function imageToDataUrl (filePath) {
-  const r = readLimited(filePath, IMAGE_EXTS, MAX_IMAGE_BYTES)
+function imageToDataUrl (filePath, fromDialog) {
+  const r = readLimited(filePath, IMAGE_EXTS, MAX_IMAGE_BYTES, fromDialog)
   if (!r.ok) return r
   return { ok: true, dataUrl: `data:${imageMime(filePath)};base64,${r.buf.toString('base64')}` }
 }
 
-function textFromFile (filePath) {
-  const r = readLimited(filePath, TEXT_EXTS, MAX_TEXT_BYTES)
+function textFromFile (filePath, fromDialog) {
+  const r = readLimited(filePath, TEXT_EXTS, MAX_TEXT_BYTES, fromDialog)
   if (!r.ok) return r
   return { ok: true, text: r.buf.toString('utf8') }
 }
@@ -541,7 +523,7 @@ function pickImageDataUrl () {
     filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'] }]
   })
   if (!files || !files[0]) return { ok: false, canceled: true }
-  return imageToDataUrl(files[0])
+  return imageToDataUrl(files[0], true)
 }
 
 function pickTextFile () {
@@ -551,7 +533,7 @@ function pickTextFile () {
     filters: [{ name: '密码文件（JSON / CSV）', extensions: ['json', 'csv', 'txt'] }]
   })
   if (!files || !files[0]) return { ok: false, canceled: true }
-  return textFromFile(files[0])
+  return textFromFile(files[0], true)
 }
 
 function saveTextWithDialog (defaultName, text, kind) {
@@ -654,12 +636,12 @@ window.services = {
   },
 
   // ---- 会话密钥文件（宽限期自动解锁，仅本地，不同步）----
-  sessionPath () {
-    return path.join(localDataDir(), 'password_vault_session.json')
-  },
   storeSession (obj) {
     const fp = path.join(localDataDir(), 'password_vault_session.json')
-    fs.writeFileSync(fp, JSON.stringify(obj || {}), { encoding: 'utf-8' })
+    // 这里存的是派生密钥（等于主密码落盘），权限收到仅本人可读写。
+    // mode 只管新建；已存在文件用 chmod 补齐。Windows 上 try/catch 跳过。
+    fs.writeFileSync(fp, JSON.stringify(obj || {}), { encoding: 'utf-8', mode: 0o600 })
+    try { fs.chmodSync(fp, 0o600) } catch (e) {}
   },
   readSession () {
     const fp = path.join(localDataDir(), 'password_vault_session.json')
@@ -692,18 +674,6 @@ window.services = {
   webdavPropfind (url, user, pwd) {
     return webdavPropfind(url, user, pwd)
   },
-  sha256 (text) {
-    return sha256(text)
-  },
-  saveFileDialog (defaultName, text) {
-    return saveFileDialog(defaultName, text)
-  },
-
-  // 生成 TOTP 动态码
-  generateTotp (secret, period, digits, algorithm) {
-    return generateTotp(secret, period, digits, algorithm)
-  },
-
   // ---- 本地文件存储（关闭云端同步时使用，不会随 uTools 同步）----
   localDataFilePath () {
     return path.join(localDataDir(), 'password_vault_local.json')

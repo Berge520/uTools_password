@@ -69,3 +69,15 @@ test('加密模式下同步仍正常写入云端（回归守卫）', async () =>
   assert.equal(env.dbStore.has(KEY), true)
   assert.equal(env.dbStore.get(KEY).mode, 'encrypted')
 })
+
+test('会话密钥有效期最长 5 分钟（即使自动锁定设得更长）', async () => {
+  const { env, v } = await freshVault({
+    db: { [KEY]: encBlob('pw', A) },
+    ls: { password_autolock: '30' }
+  })
+  await v.initialize()
+  assert.equal(v.unlock('pw').ok, true)
+  assert.ok(env.session && env.session.expireAt, '应写入会话')
+  const ttl = env.session.expireAt - Date.now()
+  assert.ok(ttl <= 5 * 60000 + 2000, '会话有效期应被限制在 5 分钟内，实际 ' + Math.round(ttl / 1000) + 's')
+})
